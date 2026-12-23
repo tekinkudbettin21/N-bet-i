@@ -6,8 +6,9 @@
 <title>Nöbetçi</title>
 <style>
 body{margin:0;background:#111;color:#eee;font-family:system-ui,sans-serif;text-align:center}
-#wrap{position:relative;touch-action:none}
-video,#ov{width:100%;display:block}
+#wrap{position:relative;display:inline-block;touch-action:none}
+video{display:block;max-width:100%;max-height:45vh}
+#ov{display:block;width:100%}
 #ov{position:absolute;top:0;left:0;height:100%}
 button{font-size:18px;padding:14px;margin:4px;border:0;border-radius:10px;background:#333;color:#fff}
 #start{background:#1a7f37}
@@ -19,7 +20,7 @@ input[type=range]{width:70%}
 </style>
 </head>
 <body>
-<div id="status">Sürüm 3 - Başlat'a bas</div>
+<div id="status">Sürüm 4 - Başlat'a bas</div>
 <div id="alarm"><div id="what"></div></div>
 <div id="wrap"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div>
 <button id="start">Başlat</button>
