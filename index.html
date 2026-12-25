@@ -13,20 +13,26 @@ video{display:block;max-width:100%;max-height:45vh}
 button{font-size:18px;padding:14px;margin:4px;border:0;border-radius:10px;background:#333;color:#fff}
 #start{background:#1a7f37}
 #status{font-size:20px;padding:10px}
-#alarm{display:none;background:#c00;font-size:32px;padding:10px}
+#alarm{display:none;position:fixed;top:0;left:0;right:0;z-index:9;background:#c00;color:#fff;font-size:32px;padding:10px}
+#stop{display:block;width:94%;margin:8px auto;font-size:28px;padding:20px;background:#c00}
+body.night{background:#000;color:#a44}
+body.night video{filter:brightness(2) contrast(1.3)}
 #shot{max-width:100%;display:block;margin:auto}
 label{display:block;margin:10px}
 input[type=range]{width:70%}
 </style>
 </head>
 <body>
-<div id="status">Sürüm 4 - Başlat'a bas</div>
+<div id="status">Sürüm 5 - Başlat'a bas</div>
 <div id="alarm"><div id="what"></div></div>
 <div id="wrap"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div>
+<button id="stop">🔇 SUSTUR</button>
 <button id="start">Başlat</button>
 <button id="test">Sesi dene</button>
-<button id="clear">Bölgeyi sıfırla</button>
-<p>Yolu parmağınla kutu içine al. Sallanan ağaçları dışarıda bırak.</p>
+<button id="night">🌙 Gece modu: KAPALI</button>
+<button id="boxbtn">Kutu: KAPALI</button>
+<div id="boxctl" hidden><label>Kutu genişliği <input id="bw" type="range" min="15" max="100" value="60"></label><label>Kutu yüksekliği <input id="bh" type="range" min="15" max="100" value="50"></label></div>
+<p>Kutuyu açınca parmağınla yolun üstüne sürükle. Sadece kutunun içi izlenir.</p>
 <label id="zl">Zoom <input id="zoom" type="range" min="1" max="1" value="1" disabled></label>
 <label>Hassasiyet <input id="sens" type="range" min="1" max="9" value="7"></label>
 <label><input id="beat" type="checkbox" checked> 20 saniyede bir "çalışıyorum" tık sesi</label>
@@ -38,15 +44,17 @@ const small=document.createElement('canvas'),sx=small.getContext('2d',{willReadF
 const crop=document.createElement('canvas');
 const NAMES={person:'İNSAN',car:'ARAÇ',truck:'ARAÇ',bus:'ARAÇ',motorcycle:'MOTOSİKLET',bicycle:'BİSİKLET',dog:'HAYVAN',cat:'HAYVAN',horse:'HAYVAN',cow:'HAYVAN',sheep:'HAYVAN',bear:'HAYVAN',bird:'KUŞ'};
 let ac,det,roi=null,running=false,until=0,player=null,bg=null,warm=0,streak=0;
-let lastOk=0,lastTime=-1,lastBeat=0,found=[],box=null,tracks=[],drag=null;
+let lastOk=0,lastTime=-1,lastBeat=0,found=[],box=null,tracks=[],drag=null,quiet=0,night=false,voices=[];
 
 function beep(freq,dur,vol,delay=0){
   const t=ac.currentTime+delay,os=ac.createOscillator(),g=ac.createGain();
   os.type='square';os.frequency.value=freq;g.gain.value=vol;
   os.connect(g).connect(ac.destination);os.start(t);os.stop(t+dur);
+  voices.push(os);os.onended=()=>voices=voices.filter(x=>x!==os);
 }
 // 10 saniye öter, kendi susar. Yeni hareket süreyi baştan başlatır.
-function ring(text){
+function ring(text,fault){
+  if(!fault&&Date.now()<quiet)return;
   until=Date.now()+10000;
   $('what').textContent=text;$('alarm').style.display='block';
   if(player)return;
@@ -56,18 +64,29 @@ function ring(text){
   };
   play();player=setInterval(play,1100);
 }
+function silence(){
+  clearInterval(player);player=null;until=0;
+  voices.forEach(x=>{try{x.stop()}catch(e){}});voices=[];
+  $('alarm').style.display='none';
+}
+// Susturunca ses hemen kesilir, tarama sürer; 3 saniye sonra yeni hareket yine öter
+$('stop').onclick=()=>{silence();quiet=Date.now()+3000;streak=0};
 const audio=()=>{ac??=new AudioContext();ac.resume()};
-$('test').onclick=()=>{audio();ring('SES DENEMESİ')};
+$('test').onclick=()=>{audio();quiet=0;ring('SES DENEMESİ')};
 const area=()=>roi||{x:0,y:0,w:v.videoWidth,h:v.videoHeight};
 
 // HAREKET: görüntüyü birkaç saniyelik arka planla karşılaştırır
 function motion(data,W,H){
   const n=W*H,gray=new Float32Array(n);
   for(let i=0;i<n;i++)gray[i]=.3*data[i*4]+.6*data[i*4+1]+.1*data[i*4+2];
+  if(night){ // karanlık gürültüsünü yumuşat, farkları güçlendir
+    const raw=gray.slice();
+    for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;let t=0;for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)t+=raw[i+a*W+b];gray[i]=t/9*2}
+  }
   if(!bg||bg.length!==n){bg=gray;warm=0;return null}
   let mean=0;for(let i=0;i<n;i++)mean+=gray[i]-bg[i];
   mean/=n; // genel ışık değişimini yok say
-  const thr=40-$('sens').value*3,CW=Math.ceil(W/8),cells=new Uint8Array(CW*Math.ceil(H/8));
+  const thr=(40-$('sens').value*3)*(night?.8:1),CW=Math.ceil(W/8),cells=new Uint8Array(CW*Math.ceil(H/8));
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
     const i=y*W+x;
     if(Math.abs(gray[i]-bg[i]-mean)>thr)cells[(y>>3)*CW+(x>>3)]++;
@@ -117,7 +136,8 @@ function recognize(){
     try{
       const r=area(),now=Date.now();
       crop.width=r.w;crop.height=r.h;
-      crop.getContext('2d').drawImage(v,r.x,r.y,r.w,r.h,0,0,r.w,r.h);
+      const cx=crop.getContext('2d');cx.filter=night?'brightness(2) contrast(1.3)':'none';
+      cx.drawImage(v,r.x,r.y,r.w,r.h,0,0,r.w,r.h);
       found=det.detect(crop).detections.map(d=>({
         x:d.boundingBox.originX+r.x,y:d.boundingBox.originY+r.y,w:d.boundingBox.width,h:d.boundingBox.height,
         name:NAMES[d.categories[0].categoryName]
@@ -135,7 +155,7 @@ function recognize(){
 }
 function snapshot(f){
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
-  const x=c.getContext('2d');x.drawImage(v,0,0);
+  const x=c.getContext('2d');x.filter=night?'brightness(2) contrast(1.3)':'none';x.drawImage(v,0,0);x.filter='none';
   x.strokeStyle='yellow';x.lineWidth=6;x.strokeRect(f.x,f.y,f.w,f.h);
   $('shot').src=c.toDataURL('image/jpeg',.7);
 }
@@ -151,7 +171,7 @@ $('start').onclick=async()=>{
   try{
     const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
     v.srcObject=s;await v.play();
-    setupZoom(s.getVideoTracks()[0]);
+    setupZoom(s.getVideoTracks()[0]);draw();
     wake();running=true;lastOk=Date.now();
     $('status').textContent='NÖBETTE (tanıma yükleniyor)';beep(1000,.15,1);
     setInterval(watch,150);load();
@@ -162,27 +182,46 @@ function setupZoom(t){
   if(!z){$('zl').textContent='Bu telefonda tarayıcıdan zoom yok; yolun uzak kısmını kutu içine al.';return}
   el.min=z.min;el.max=z.max;el.step=z.step||0.1;el.value=t.getSettings().zoom||z.min;el.disabled=false;
   el.oninput=async()=>{
-    try{await t.applyConstraints({advanced:[{zoom:+el.value}]});roi=null;bg=null;streak=0}catch(e){}
+    try{await t.applyConstraints({advanced:[{zoom:+el.value}]});bg=null;streak=0;draw()}catch(e){}
   };
 }
 const point=e=>{const b=ov.getBoundingClientRect();return{
   x:Math.min(Math.max((e.clientX-b.left)/b.width,0),1)*v.videoWidth,
   y:Math.min(Math.max((e.clientY-b.top)/b.height,0),1)*v.videoHeight}};
-ov.onpointerdown=e=>{drag=point(e);ov.setPointerCapture(e.pointerId)};
-ov.onpointerup=e=>{
-  if(!drag)return;const p=point(e);
-  const r={x:Math.min(p.x,drag.x),y:Math.min(p.y,drag.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};
-  if(r.w>100&&r.h>100){roi=r;bg=null}drag=null;
+// Hazır kutu: aç, sürükle, kaydırıcılarla boyutlandır
+function setBox(x,y){
+  const W=v.videoWidth,H=v.videoHeight,w=W*$('bw').value/100,h=H*$('bh').value/100;
+  roi={x:Math.min(Math.max(x,0),W-w),y:Math.min(Math.max(y,0),H-h),w,h};
+  bg=null;streak=0;box=null;draw();
+}
+$('boxbtn').onclick=()=>{
+  if(!running)return;
+  if(roi){roi=null;bg=null;draw()}else setBox(v.videoWidth*(1-$('bw').value/100)/2,v.videoHeight*(1-$('bh').value/100)/2);
+  $('boxbtn').textContent='Kutu: '+(roi?'AÇIK':'KAPALI');$('boxctl').hidden=!roi;
+  ov.style.touchAction=$('wrap').style.touchAction=roi?'none':'auto';
 };
-$('clear').onclick=()=>{roi=null;bg=null};
+$('bw').oninput=$('bh').oninput=()=>{if(roi)setBox(roi.x+roi.w/2-v.videoWidth*$('bw').value/200,roi.y+roi.h/2-v.videoHeight*$('bh').value/200)};
+ov.onpointerdown=e=>{
+  if(!roi)return;const p=point(e);
+  // kutunun dışına dokunulursa kutu oraya gelir
+  const inside=p.x>=roi.x&&p.x<=roi.x+roi.w&&p.y>=roi.y&&p.y<=roi.y+roi.h;
+  drag=inside?{dx:p.x-roi.x,dy:p.y-roi.y}:{dx:roi.w/2,dy:roi.h/2};
+  ov.setPointerCapture(e.pointerId);setBox(p.x-drag.dx,p.y-drag.dy);
+};
+ov.onpointermove=e=>{if(!drag)return;const p=point(e);setBox(p.x-drag.dx,p.y-drag.dy)};
+ov.onpointerup=ov.onpointercancel=()=>drag=null;
+$('night').onclick=()=>{
+  night=!night;document.body.classList.toggle('night',night);bg=null;streak=0;
+  $('night').textContent='🌙 Gece modu: '+(night?'AÇIK':'KAPALI');
+};
 document.addEventListener('visibilitychange',()=>{
   if(!running)return;
-  if(document.hidden)ring('UYGULAMA ARKADA, NÖBET DURDU!');else{bg=null;wake()}
+  if(document.hidden)ring('UYGULAMA ARKADA, NÖBET DURDU!',true);else{bg=null;wake()}
 });
 setInterval(()=>{
   if(!running)return;
   const now=Date.now();
-  if(now-lastOk>5000)ring('KAMERA DURDU!');
+  if(now-lastOk>5000)ring('KAMERA DURDU!',true);
   else if($('beat').checked&&now-lastBeat>20000&&!player){beep(700,.05,.3);lastBeat=now}
 },2000);
 </script>
