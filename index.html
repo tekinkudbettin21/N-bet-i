@@ -23,7 +23,7 @@ input[type=range]{width:70%}
 </style>
 </head>
 <body>
-<div id="status">Sürüm 5 - Başlat'a bas</div>
+<div id="status">Sürüm 6 - Başlat'a bas</div>
 <div id="alarm"><div id="what"></div></div>
 <div id="wrap"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div>
 <button id="stop">🔇 SUSTUR</button>
@@ -33,6 +33,10 @@ input[type=range]{width:70%}
 <button id="boxbtn">Kutu: KAPALI</button>
 <div id="boxctl" hidden><label>Kutu genişliği <input id="bw" type="range" min="15" max="100" value="60"></label><label>Kutu yüksekliği <input id="bh" type="range" min="15" max="100" value="50"></label></div>
 <p>Kutuyu açınca parmağınla yolun üstüne sürükle. Sadece kutunun içi izlenir.</p>
+<button id="cal">📏 Boyut öğret</button>
+<div id="calmsg">Boyut öğretilmedi</div>
+<label>Küçükleri yok say <input id="minsize" type="range" min="20" max="70" value="40"></label>
+<label><input id="only" type="checkbox"> Sadece tanınan insan / araç / hayvan için öt</label>
 <label id="zl">Zoom <input id="zoom" type="range" min="1" max="1" value="1" disabled></label>
 <label>Hassasiyet <input id="sens" type="range" min="1" max="9" value="7"></label>
 <label><input id="beat" type="checkbox" checked> 20 saniyede bir "çalışıyorum" tık sesi</label>
@@ -42,9 +46,9 @@ const $=id=>document.getElementById(id);
 const v=$('v'),ov=$('ov'),o=ov.getContext('2d');
 const small=document.createElement('canvas'),sx=small.getContext('2d',{willReadFrequently:true});
 const crop=document.createElement('canvas');
-const NAMES={person:'İNSAN',car:'ARAÇ',truck:'ARAÇ',bus:'ARAÇ',motorcycle:'MOTOSİKLET',bicycle:'BİSİKLET',dog:'HAYVAN',cat:'HAYVAN',horse:'HAYVAN',cow:'HAYVAN',sheep:'HAYVAN',bear:'HAYVAN',bird:'KUŞ'};
+const NAMES={person:'İNSAN',car:'ARAÇ',truck:'ARAÇ',bus:'ARAÇ',motorcycle:'MOTOSİKLET',bicycle:'BİSİKLET',dog:'HAYVAN',cat:'HAYVAN',horse:'HAYVAN',cow:'HAYVAN',sheep:'HAYVAN',bear:'HAYVAN'};
 let ac,det,roi=null,running=false,until=0,player=null,bg=null,warm=0,streak=0;
-let lastOk=0,lastTime=-1,lastBeat=0,found=[],box=null,tracks=[],drag=null,quiet=0,night=false,voices=[];
+let lastOk=0,lastTime=-1,lastBeat=0,found=[],box=null,tracks=[],drag=null,quiet=0,night=false,voices=[],ref=[],taps=null,prev=[];
 
 function beep(freq,dur,vol,delay=0){
   const t=ac.currentTime+delay,os=ac.createOscillator(),g=ac.createGain();
@@ -87,22 +91,42 @@ function motion(data,W,H){
   let mean=0;for(let i=0;i<n;i++)mean+=gray[i]-bg[i];
   mean/=n; // genel ışık değişimini yok say
   const thr=(40-$('sens').value*3)*(night?.8:1),CW=Math.ceil(W/8),cells=new Uint8Array(CW*Math.ceil(H/8));
+  const N=cells.length,lx=new Int16Array(N).fill(W),ly=new Int16Array(N).fill(H),hx=new Int16Array(N),hy=new Int16Array(N);
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
     const i=y*W+x;
-    if(Math.abs(gray[i]-bg[i]-mean)>thr)cells[(y>>3)*CW+(x>>3)]++;
+    if(Math.abs(gray[i]-bg[i]-mean)>thr){const c=(y>>3)*CW+(x>>3);cells[c]++;
+      lx[c]=Math.min(lx[c],x);ly[c]=Math.min(ly[c],y);hx[c]=Math.max(hx[c],x+1);hy[c]=Math.max(hy[c],y+1)}
     bg[i]+=(gray[i]-bg[i])*.08;
   }
   if(++warm<20)return null;
-  let x1=W,y1=H,x2=0,y2=0,hit=false;
-  cells.forEach((c,i)=>{
-    const cx=i%CW;
-    if(c<14)return;
-    // tek nokta karıncalanmasını ele: komşu kare de oynamalı
-    if(!((cx>0&&cells[i-1]>=14)||(cx<CW-1&&cells[i+1]>=14)||cells[i-CW]>=14||cells[i+CW]>=14))return;
-    const x=cx*8,y=Math.floor(i/CW)*8;hit=true;
-    x1=Math.min(x1,x);y1=Math.min(y1,y);x2=Math.max(x2,x+8);y2=Math.max(y2,y+8);
-  });
-  return hit?{x:x1,y:y1,w:x2-x1,h:y2-y1}:null;
+  // Her hareket parçasını AYRI ölç: dağınık yapraklar birleşip büyük görünmesin
+  const CH=cells.length/CW,seen=new Uint8Array(cells.length),blobs=[];
+  for(let start=0;start<cells.length;start++){
+    if(seen[start]||cells[start]<14)continue;
+    seen[start]=1;const q=[start];let x1=W,y1=H,x2=0,y2=0,count=0;
+    while(q.length){
+      const c=q.pop(),cx=c%CW,cy=(c-cx)/CW;count++;
+      x1=Math.min(x1,lx[c]);y1=Math.min(y1,ly[c]);x2=Math.max(x2,hx[c]);y2=Math.max(y2,hy[c]);
+      for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++){
+        const a=cx+dx,b=cy+dy,n=b*CW+a;
+        if(a>=0&&a<CW&&b>=0&&b<CH&&!seen[n]&&cells[n]>=14){seen[n]=1;q.push(n)}
+      }
+    }
+    if(count>=2)blobs.push({x:x1,y:y1,w:x2-x1,h:y2-y1});
+  }
+  return blobs;
+}
+// Ayağın bastığı yere göre bir insanın beklenen boyu
+function personHeight(foot){
+  const [a,b]=ref,lo=Math.min(a.h,b.h),hi=Math.max(a.h,b.h);
+  if(Math.abs(a.y-b.y)<.03)return (a.h+b.h)/2;
+  return Math.min(Math.max(a.h+(b.h-a.h)*(foot-a.y)/(b.y-a.y),lo*.8),hi*1.5);
+}
+function bigEnough(f){
+  if(ref.length<2)return true;
+  const need=personHeight((f.y+f.h)/v.videoHeight)*v.videoHeight*$('minsize').value/100;
+  // boy yeterli olmalı; yatık ama geniş cisimler (araba) de geçer
+  return (f.h>=need||f.w>=need*2)&&f.w*f.h>=need*need*.4;
 }
 function watch(){
   if(!running||document.hidden||v.readyState<2||v.currentTime===lastTime)return;
@@ -110,10 +134,14 @@ function watch(){
   const r=area();
   small.width=480;small.height=Math.max(8,Math.round(480*r.h/r.w));
   sx.drawImage(v,r.x,r.y,r.w,r.h,0,0,small.width,small.height);
-  const m=motion(sx.getImageData(0,0,small.width,small.height).data,small.width,small.height);
-  streak=m?streak+1:0;
-  box=m&&{x:r.x+m.x*r.w/small.width,y:r.y+m.y*r.h/small.height,w:m.w*r.w/small.width,h:m.h*r.h/small.height};
-  if(streak>=2){
+  const blobs=motion(sx.getImageData(0,0,small.width,small.height).data,small.width,small.height)||[];
+  const big=blobs.map(m=>({x:r.x+m.x*r.w/small.width,y:r.y+m.y*r.h/small.height,w:m.w*r.w/small.width,h:m.h*r.h/small.height}))
+    .filter(bigEnough).sort((a,b)=>b.w*b.h-a.w*a.h);
+  // art arda iki karede aynı civarda görülmeli
+  box=big.find(f=>prev.some(g=>Math.hypot(f.x+f.w/2-g.x-g.w/2,f.y+f.h/2-g.y-g.h/2)<Math.max(f.w,f.h,g.w,g.h)*1.5))||null;
+  prev=big;streak=box?2:0;
+  // tanıma yüklenemediyse güvenlik için harekete yine öter
+  if(box&&!($('only').checked&&det)){
     const hit=found.find(f=>f.x<box.x+box.w&&box.x<f.x+f.w&&f.y<box.y+box.h&&box.y<f.y+f.h);
     ring((hit?hit.name:'HAREKET')+' VAR');snapshot(box);
   }
@@ -143,6 +171,7 @@ function recognize(){
         name:NAMES[d.categories[0].categoryName]
       }));
       tracks=tracks.filter(t=>now-t.seen<30000);
+      found=found.filter(bigEnough);
       for(const f of found){
         let t=tracks.find(t=>t.name===f.name&&Math.hypot(t.x-f.x,t.y-f.y)<Math.max(f.w,f.h,80));
         if(!t){t={name:f.name,n:0};tracks.push(t)}
@@ -164,6 +193,10 @@ function draw(){
   if(roi){o.strokeStyle='#0cf';o.strokeRect(roi.x,roi.y,roi.w,roi.h)}
   o.strokeStyle='yellow';
   if(box&&streak>=2)o.strokeRect(box.x,box.y,box.w,box.h);
+  // öğretilen boylar ve dokunulan noktalar
+  o.strokeStyle=o.fillStyle='#0f0';
+  ref.forEach(a=>{o.beginPath();o.moveTo(a.x*v.videoWidth,a.y*v.videoHeight);o.lineTo(a.x*v.videoWidth,(a.y-a.h)*v.videoHeight);o.stroke()});
+  (taps||[]).forEach(t=>o.fillRect(t.x-8,t.y-8,16,16));
 }
 async function wake(){try{await navigator.wakeLock.request('screen')}catch{}}
 $('start').onclick=async()=>{
@@ -182,7 +215,7 @@ function setupZoom(t){
   if(!z){$('zl').textContent='Bu telefonda tarayıcıdan zoom yok; yolun uzak kısmını kutu içine al.';return}
   el.min=z.min;el.max=z.max;el.step=z.step||0.1;el.value=t.getSettings().zoom||z.min;el.disabled=false;
   el.oninput=async()=>{
-    try{await t.applyConstraints({advanced:[{zoom:+el.value}]});bg=null;streak=0;draw()}catch(e){}
+    try{await t.applyConstraints({advanced:[{zoom:+el.value}]});bg=null;streak=0;ref=[];calDone('Zoom değişti, boyutu yeniden öğret')}catch(e){}
   };
 }
 const point=e=>{const b=ov.getBoundingClientRect();return{
@@ -201,7 +234,27 @@ $('boxbtn').onclick=()=>{
   ov.style.touchAction=$('wrap').style.touchAction=roi?'none':'auto';
 };
 $('bw').oninput=$('bh').oninput=()=>{if(roi)setBox(roi.x+roi.w/2-v.videoWidth*$('bw').value/200,roi.y+roi.h/2-v.videoHeight*$('bh').value/200)};
+const STEPS=['YAKINDA duran insanın AYAĞINA dokun','Aynı insanın BAŞINA dokun','UZAKTA duran insanın AYAĞINA dokun','Aynı insanın BAŞINA dokun'];
+function calDone(msg){
+  taps=null;$('calmsg').textContent=msg;draw();
+  ov.style.touchAction=$('wrap').style.touchAction=roi?'none':'auto';
+}
+$('cal').onclick=()=>{
+  if(!running)return;
+  taps=[];ref=[];$('calmsg').textContent='1/4: '+STEPS[0];
+  ov.style.touchAction=$('wrap').style.touchAction='none';draw();
+};
 ov.onpointerdown=e=>{
+  if(taps){
+    taps.push(point(e));
+    if(taps.length%2===0){
+      const [f,h]=taps.slice(-2),H=v.videoHeight;
+      if(f.y-h.y<H*.02){taps.splice(-2);$('calmsg').textContent='Olmadı: önce ayak, sonra baş. Ayağa tekrar dokun.';draw();return}
+      ref.push({x:f.x/v.videoWidth,y:f.y/H,h:(f.y-h.y)/H});
+    }
+    if(taps.length===4)calDone('✅ Boyut öğretildi');else{$('calmsg').textContent=(taps.length+1)+'/4: '+STEPS[taps.length];draw()}
+    return;
+  }
   if(!roi)return;const p=point(e);
   // kutunun dışına dokunulursa kutu oraya gelir
   const inside=p.x>=roi.x&&p.x<=roi.x+roi.w&&p.y>=roi.y&&p.y<=roi.y+roi.h;
