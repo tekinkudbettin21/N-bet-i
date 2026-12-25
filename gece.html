@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gece Nöbetçisi</title>
+<style>
+body{margin:0;background:#000;color:#c66;font-family:system-ui,sans-serif;text-align:center}
+#wrap{position:relative;display:inline-block}
+video{display:block;max-width:100%;max-height:50vh}
+canvas#ov{position:absolute;top:0;left:0;width:100%;height:100%;touch-action:none}
+button{display:block;width:94%;margin:10px auto;font-size:24px;padding:18px;border:0;border-radius:12px;background:#333;color:#fff}
+#start{background:#1a7f37}
+#stop{background:#c00}
+#status{font-size:22px;padding:10px;min-height:56px}
+</style>
+</head>
+<body>
+<div id="status">Gece Nöbetçisi 2 - BAŞLAT'a bas</div>
+<div id="wrap"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div>
+<button id="start">BAŞLAT</button>
+<button id="stop">SUSTUR</button>
+<button id="test">Sesi dene</button>
+<label>Kutu boyutu <input id="size" type="range" min="15" max="100" value="50" style="width:65%"></label>
+<p>Mavi kutuyu parmağınla yolun üstüne sürükle.<br>Sadece ARAÇ FARI / IŞIK algılar.</p>
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),ov=$('ov'),o=ov.getContext('2d');
+const c=document.createElement('canvas'),x=c.getContext('2d',{willReadFrequently:true});
+let ac,running=false,voices=[],player=null,until=0;
+let bg=null,warm=0,score=0,active=false,lastLight=0,lastRing=0,lastOk=0,lastTime=-1,lastBeat=0;
+let box={x:.25,y:.35,w:.5,h:.3},marks=[],drag=null;
+
+function beep(f,d,vol,delay=0){
+  const t=ac.currentTime+delay,s=ac.createOscillator(),g=ac.createGain();
+  s.type='square';s.frequency.value=f;g.gain.value=vol;
+  s.connect(g).connect(ac.destination);s.start(t);s.stop(t+d);
+  voices.push(s);s.onended=()=>voices=voices.filter(a=>a!==s);
+}
+function silence(){
+  clearInterval(player);player=null;
+  voices.forEach(s=>{try{s.stop()}catch(e){}});voices=[];
+  if(running)$('status').textContent='NÖBETTE';
+}
+function ring(text){
+  until=Date.now()+10000;$('status').textContent='🚨 '+text;
+  if(player)return;
+  const play=()=>{
+    if(Date.now()>=until){silence();return}
+    ac.resume();[1500,2000,1500,2000].forEach((f,i)=>beep(f,.22,1,i*.25));
+  };
+  play();player=setInterval(play,1100);
+}
+const audio=()=>{ac??=new AudioContext();ac.resume()};
+$('test').onclick=()=>{audio();ring('SES DENEMESİ')};
+$('stop').onclick=silence;
+const relearn=()=>{bg=null;score=0;active=false;marks=[]};
+
+// Yeni ve parlak ışık parçalarını bulur (sabit lambalar arka plan sayılır)
+function lights(d,W,H){
+  const n=W*H,lum=new Uint8Array(n);
+  for(let i=0;i<n;i++)lum[i]=Math.max(d[i*4],d[i*4+1],d[i*4+2]);
+  if(!bg||bg.length!==n){bg=Float32Array.from(lum);warm=0;return null}
+  if(++warm<60){for(let i=0;i<n;i++)bg[i]=Math.max(bg[i],lum[i]);return null}
+  const on=new Uint8Array(n);
+  for(let i=0;i<n;i++){
+    if(lum[i]>160&&lum[i]-bg[i]>45)on[i]=1;
+    bg[i]+=(lum[i]-bg[i])*(on[i]?.001:.01);
+  }
+  const found=[];
+  for(let s=0;s<n;s++){
+    if(!on[s])continue;
+    on[s]=0;const q=[s];let count=0,x1=W,y1=H,x2=0,y2=0;
+    while(q.length){
+      const p=q.pop(),px=p%W,py=(p-px)/W;count++;
+      x1=Math.min(x1,px);y1=Math.min(y1,py);x2=Math.max(x2,px);y2=Math.max(y2,py);
+      for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++){
+        const a=px+dx,b=py+dy,k=b*W+a;
+        if(a>=0&&a<W&&b>=0&&b<H&&on[k]){on[k]=0;q.push(k)}
+      }
+    }
+    if(count>=2)found.push({x:x1/W,y:y1/H,w:(x2-x1+1)/W,h:(y2-y1+1)/H});
+  }
+  return found;
+}
+function watch(){
+  if(!running||document.hidden||v.readyState<2||v.currentTime===lastTime)return;
+  const now=Date.now();lastTime=v.currentTime;lastOk=now;
+  const sw=box.w*v.videoWidth,sh=box.h*v.videoHeight,scale=Math.min(1,960/sw);
+  const W=Math.round(sw*scale),H=Math.round(sh*scale);
+  if(c.width!==W||c.height!==H){c.width=W;c.height=H}
+  x.drawImage(v,box.x*v.videoWidth,box.y*v.videoHeight,sw,sh,0,0,W,H);
+  const f=lights(x.getImageData(0,0,W,H).data,W,H);
+  if(!f){if(!player)$('status').textContent='Ortam öğreniliyor, bekle...';return}
+  marks=f;
+  // art arda 2 karede görülen yeni ışık yeter (tek karelik parazit elenir)
+  score=f.length?score+1:0;
+  if(f.length)lastLight=now;
+  if(active&&now-lastLight>3000)active=false;
+  if(score>=2&&(!active||now-lastRing>20000)){active=true;lastRing=now;ring('ARAÇ FARI / IŞIK!')}
+  else if(!player)$('status').textContent=f.length?'Işık görülüyor':'NÖBETTE';
+  draw();
+}
+function draw(){
+  const W=ov.width=v.videoWidth,H=ov.height=v.videoHeight;
+  o.lineWidth=5;o.strokeStyle='#0cf';o.strokeRect(box.x*W,box.y*H,box.w*W,box.h*H);
+  o.strokeStyle='yellow';
+  marks.forEach(m=>o.strokeRect((box.x+m.x*box.w)*W-6,(box.y+m.y*box.h)*H-6,m.w*box.w*W+12,m.h*box.h*H+12));
+}
+function move(e){
+  const r=ov.getBoundingClientRect();
+  box.x=Math.min(Math.max((e.clientX-r.left)/r.width-box.w/2,0),1-box.w);
+  box.y=Math.min(Math.max((e.clientY-r.top)/r.height-box.h/2,0),1-box.h);
+  relearn();draw();
+}
+$('size').oninput=()=>{
+  const k=$('size').value/100,cx=box.x+box.w/2,cy=box.y+box.h/2;
+  box.w=k;box.h=k*.6;
+  box.x=Math.min(Math.max(cx-box.w/2,0),1-box.w);box.y=Math.min(Math.max(cy-box.h/2,0),1-box.h);
+  relearn();if(running)draw();
+};
+ov.onpointerdown=e=>{if(!running)return;drag=true;ov.setPointerCapture(e.pointerId);move(e)};
+ov.onpointermove=e=>{if(drag)move(e)};
+ov.onpointerup=ov.onpointercancel=()=>drag=false;
+async function wake(){try{await navigator.wakeLock.request('screen')}catch(e){}}
+$('start').onclick=async()=>{
+  audio();$('start').disabled=true;
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+    v.srcObject=s;await v.play();
+    running=true;lastOk=Date.now();wake();draw();beep(1000,.15,1);
+    $('start').style.display='none';setInterval(watch,40);
+  }catch(e){$('status').textContent='HATA: '+e.message;$('start').disabled=false}
+};
+document.addEventListener('visibilitychange',()=>{
+  if(!running)return;
+  if(document.hidden)ring('UYGULAMA ARKADA, NÖBET DURDU!');else{relearn();wake()}
+});
+setInterval(()=>{
+  if(!running)return;
+  const now=Date.now();
+  if(now-lastOk>5000)ring('KAMERA DURDU!');
+  else if(now-lastBeat>20000&&!player){beep(700,.05,.3);lastBeat=now}
+},2000);
+</script>
+</body>
+</html>
